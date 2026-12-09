@@ -10,6 +10,9 @@ const CONFIG = {
   DOCS_RANGE: 'Índice de Documentos!A2:F',
   RECADOS_RANGE: 'Recados!A2:G',
   RECADOS_ABA: 'Recados', // nome exato da aba, usado ao gravar o status de volta
+  // Recado resolvido sai da aba Recados e vem para esta (colunas A–G iguais às de Recados + H "Resolvido em")
+  RESOLVIDOS_RANGE: 'Recados_Resolvidos!A2:H',
+  RESOLVIDOS_ABA: 'Recados_Resolvidos',
 
   RESERVAS_RANGE: 'Reservas_Salas!A2:I',
   // Documentos por assunto (planilha Paroquia_Controle): uma aba por assunto, colunas A Data/Hora · B Contato · C Número · D Tipo · E Arquivo · F Link
@@ -55,6 +58,7 @@ const CONFIG = {
 let accessToken = null;
 let linhasDocs = [];
 let linhasRecados = [];
+let linhasResolvidos = [];
 let linhasReservas = [];
 let linhasExtras = [];
 let linhasCatequese = [];
@@ -137,6 +141,7 @@ async function handleLoginSucesso() {
 
     await carregarDocumentos();
     await carregarRecados();
+    await carregarResolvidos();
     await carregarSalas();
     await carregarDiasReserva();
     await carregarReservasFixas();
@@ -197,6 +202,7 @@ async function carregarRecados() {
     linhasRecados = valores
       .map((row, idx) => ({
         linha: idx + 2,
+        timestamp: row[0] || '',
         data: row[1] || '',
         hora: row[2] || '',
         nome: row[3] || '',
@@ -212,6 +218,39 @@ async function carregarRecados() {
     statusMsg.textContent = e.message === 'SEM_PERMISSAO'
       ? 'Sua conta Google não tem permissão de acesso a esta planilha. Peça para compartilhá-la com você.'
       : 'Erro ao carregar recados.';
+  }
+}
+
+// Recados resolvidos: aba Recados_Resolvidos (A Timestamp · B Data · C Hora · D Nome · E WhatsApp · F Assunto · G Status · H Resolvido em)
+async function carregarResolvidos() {
+  const statusMsg = el('statusMsgResolvidos');
+  statusMsg.textContent = 'Carregando recados resolvidos...';
+  try {
+    let valores = [];
+    try {
+      valores = await buscarValoresSheet(CONFIG.RESOLVIDOS_RANGE);
+    } catch (e) {
+      if (e.message !== 'STATUS_400') throw e; // aba ainda não criada: nenhum recado resolvido ainda
+    }
+    linhasResolvidos = valores
+      .map((row, idx) => ({
+        linha: idx + 2,
+        timestamp: row[0] || '',
+        data: row[1] || '',
+        hora: row[2] || '',
+        nome: row[3] || '',
+        whatsapp: limparNumero(row[4]),
+        assunto: row[5] || '',
+        status: row[6] || 'Resolvido',
+        resolvidoEm: row[7] || '',
+      }))
+      .filter(l => l.nome || l.whatsapp || l.assunto);
+    statusMsg.textContent = linhasResolvidos.length + ' recado(s) resolvido(s).';
+    renderizarResolvidos();
+  } catch (e) {
+    statusMsg.textContent = e.message === 'SEM_PERMISSAO'
+      ? 'Sua conta Google não tem permissão de acesso a esta planilha. Peça para compartilhá-la com você.'
+      : 'Erro ao carregar recados resolvidos.';
   }
 }
 
@@ -974,46 +1013,155 @@ async function salvarEdicaoReserva() {
   }
 }
 
-async function marcarComoResolvido(linhaNumero) {
-  const confirmado = confirm('Confirma que já entrou em contato e quer marcar este recado como Resolvido?');
-  if (!confirmado) return;
+// ---- Resolver recado = MOVER da aba Recados para a aba Recados_Resolvidos ----
+const CABECALHO_RESOLVIDOS = ['Timestamp', 'Data', 'Hora', 'Nome', 'WhatsApp', 'Assunto', 'Status', 'Resolvido em'];
+const MSG_REPETIR = '\n\nSe o recado continuar na lista, toque em 🔄 Atualizar e tente de novo: não fica repetido.';
+const emMovimento = new Set();
 
-  const range = `${CONFIG.RECADOS_ABA}!G${linhaNumero}`;
-  const url = `https://sheets.googleapis.com/v4/spreadsheets/${CONFIG.SHEET_ID}/values/${encodeURIComponent(range)}?valueInputOption=RAW`;
+async function chamarSheets(caminho, metodo, corpo) {
+  const resp = await fetch('https://sheets.googleapis.com/v4/spreadsheets/' + CONFIG.SHEET_ID + caminho, {
+    method: metodo || 'GET',
+    headers: corpo ? { Authorization: 'Bearer ' + accessToken, 'Content-Type': 'application/json' } : { Authorization: 'Bearer ' + accessToken },
+    body: corpo ? JSON.stringify(corpo) : undefined,
+  });
+  if (!resp.ok) { const e = new Error('status ' + resp.status); e.status = resp.status; throw e; }
+  return resp.json();
+}
+const acrescentarNaAba = (aba, linha) => chamarSheets('/values/' + encodeURIComponent(aba + '!A1') + ':append?valueInputOption=RAW&insertDataOption=INSERT_ROWS', 'POST', { values: [linha] });
+const apagarLinhaDaAba = (sheetId, linhaNumero) => chamarSheets(':batchUpdate', 'POST', { requests: [{ deleteDimension: { range: { sheetId, dimension: 'ROWS', startIndex: linhaNumero - 1, endIndex: linhaNumero } } }] });
+const agoraBR = () => { const d = new Date(), p = n => String(n).padStart(2, '0'); return p(d.getDate()) + '/' + p(d.getMonth() + 1) + '/' + d.getFullYear() + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()); };
+// A linha da planilha continua sendo a mesma que a tela mostrava? (timestamp + data + hora + nome + assunto)
+const mesmaLinha = (row, l) => (row[0] || '') === l.timestamp && (row[1] || '') === l.data && (row[2] || '') === l.hora && (row[3] || '') === l.nome && (row[5] || '') === l.assunto;
 
+// Devolve o sheetId da aba Recados_Resolvidos; cria a aba (com os títulos) se ainda não existir.
+async function garantirAbaResolvidos() {
+  const dados = await chamarSheets('?fields=sheets.properties(sheetId,title)');
+  const aba = (dados.sheets || []).find(s => s.properties.title === CONFIG.RESOLVIDOS_ABA);
+  let sheetId;
+  if (aba) {
+    sheetId = aba.properties.sheetId;
+  } else {
+    const r = await chamarSheets(':batchUpdate', 'POST', { requests: [{ addSheet: { properties: { title: CONFIG.RESOLVIDOS_ABA, gridProperties: { frozenRowCount: 1 } } } }] });
+    sheetId = r.replies[0].addSheet.properties.sheetId;
+  }
+  const cab = await buscarValoresSheet(CONFIG.RESOLVIDOS_ABA + '!A1:H1');
+  if (!cab.length) await chamarSheets('/values/' + encodeURIComponent(CONFIG.RESOLVIDOS_ABA + '!A1:H1') + '?valueInputOption=RAW', 'PUT', { values: [CABECALHO_RESOLVIDOS] });
+  return sheetId;
+}
+
+// Copia o recado para Recados_Resolvidos e só então apaga da aba Recados. false = a planilha mudou, nada foi feito.
+async function moverParaResolvidos(l) {
+  const atual = (await buscarValoresSheet(CONFIG.RECADOS_ABA + '!A' + l.linha + ':G' + l.linha))[0] || [];
+  if (!mesmaLinha(atual, l)) return false;
+  const idRecados = await obterSheetIdAbaRecados();
+  await garantirAbaResolvidos();
+  const jaCopiado = (await buscarValoresSheet(CONFIG.RESOLVIDOS_RANGE)).some(r => mesmaLinha(r, l)); // tentativa anterior que copiou mas não apagou
+  if (!jaCopiado) {
+    await acrescentarNaAba(CONFIG.RESOLVIDOS_ABA, [atual[0] || '', atual[1] || '', atual[2] || '', atual[3] || '', atual[4] || '', atual[5] || '', 'Resolvido', agoraBR() + ' — ' + el('userEmail').textContent]);
+  }
+  await apagarLinhaDaAba(idRecados, l.linha);
+  return true;
+}
+
+async function resolverRecado(l, avisar) {
+  const chave = l.timestamp + '|' + l.linha;
+  if (emMovimento.has(chave)) return;
+  emMovimento.add(chave);
   try {
-    const resp = await fetch(url, {
-      method: 'PUT',
-      headers: {
-        Authorization: 'Bearer ' + accessToken,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ values: [['Resolvido']] }),
-    });
-    if (!resp.ok) throw new Error('status ' + resp.status);
+    const ok = await moverParaResolvidos(l);
+    if (!ok && avisar) alert('A planilha mudou desde que esta tela foi carregada. Nada foi movido. Vou atualizar a lista; confira e tente de novo.');
     await carregarRecados();
+    await carregarResolvidos();
   } catch (e) {
-    alert('Não foi possível atualizar o status agora. Tente novamente em instantes.');
+    console.error('Erro ao resolver recado:', e);
+    if (avisar) alert(mensagemErroGravacao(e, CONFIG.RESOLVIDOS_ABA, 'planilha de controle (Paroquia_Controle)') + MSG_REPETIR);
+  } finally {
+    emMovimento.delete(chave);
   }
 }
 
-async function marcarResolvidoAutomatico(linhaNumero) {
-  const range = `${CONFIG.RECADOS_ABA}!G${linhaNumero}`;
-  const url = `https://sheets.googleapis.com/v4/spreadsheets/${CONFIG.SHEET_ID}/values/${encodeURIComponent(range)}?valueInputOption=RAW`;
+async function marcarComoResolvido(linhaNumero) {
+  const l = linhasRecados.find(x => x.linha === linhaNumero);
+  if (!l) return;
+  const confirmado = confirm('Confirma que já entrou em contato e quer marcar este recado como Resolvido?\n\nEle sai desta lista e passa para a aba "✅ Recados resolvidos".');
+  if (!confirmado) return;
+  await resolverRecado(l, true);
+}
 
+// Clicou no botão do WhatsApp de um recado pendente: considera resolvido (falha em silêncio: o WhatsApp já abriu)
+async function marcarResolvidoAutomatico(linhaNumero) {
+  const l = linhasRecados.find(x => x.linha === linhaNumero);
+  if (l) await resolverRecado(l, false);
+}
+
+// Recados que já estavam como Resolvido na aba Recados (de antes desta aba existir): move todos de uma vez, de baixo para cima.
+async function moverResolvidosAntigos() {
+  const antigos = linhasRecados.filter(l => norm(l.status).includes('resolvid')).sort((a, b) => b.linha - a.linha);
+  if (!antigos.length) return;
+  if (!confirm('Mover ' + antigos.length + ' recado(s) que já estão como Resolvido para a aba "✅ Recados resolvidos"?')) return;
+  const botao = el('btnMoverAntigos');
+  botao.disabled = true;
   try {
-    const resp = await fetch(url, {
-      method: 'PUT',
-      headers: {
-        Authorization: 'Bearer ' + accessToken,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ values: [['Resolvido']] }),
-    });
-    if (!resp.ok) throw new Error('status ' + resp.status);
-    await carregarRecados();
+    for (const l of antigos) {
+      if (!(await moverParaResolvidos(l))) { alert('A planilha mudou durante a operação. Parei aqui; atualize a lista e tente de novo.'); break; }
+    }
   } catch (e) {
-    // Falha silenciosa: o WhatsApp já abriu numa aba própria; só não deu pra atualizar o status agora.
+    console.error('Erro ao mover resolvidos antigos:', e);
+    alert(mensagemErroGravacao(e, CONFIG.RESOLVIDOS_ABA, 'planilha de controle (Paroquia_Controle)') + MSG_REPETIR);
+  } finally {
+    botao.disabled = false;
+    await carregarRecados();
+    await carregarResolvidos();
+  }
+}
+
+// Volta um recado resolvido para a lista de pendentes (copia para Recados como Pendente e apaga de Recados_Resolvidos).
+async function reabrirRecado(linhaNumero) {
+  const l = linhasResolvidos.find(x => x.linha === linhaNumero);
+  if (!l) return;
+  const resumo = [l.data + ' ' + l.hora, l.nome, rotuloContato(l.whatsapp), l.assunto].filter(Boolean).join(' · ');
+  if (!confirm('Voltar este recado para a lista de pendentes?\n\n' + resumo)) return;
+  const chave = 'r|' + l.timestamp + '|' + l.linha;
+  if (emMovimento.has(chave)) return;
+  emMovimento.add(chave);
+  try {
+    const atual = (await buscarValoresSheet(CONFIG.RESOLVIDOS_ABA + '!A' + l.linha + ':H' + l.linha))[0] || [];
+    if (!mesmaLinha(atual, l)) {
+      alert('A planilha mudou desde que esta tela foi carregada. Nada foi movido. Vou atualizar a lista; confira e tente de novo.');
+    } else {
+      const idResolvidos = await garantirAbaResolvidos();
+      const jaVoltou = (await buscarValoresSheet(CONFIG.RECADOS_RANGE)).some(r => mesmaLinha(r, l));
+      if (!jaVoltou) await acrescentarNaAba(CONFIG.RECADOS_ABA, [atual[0] || '', atual[1] || '', atual[2] || '', atual[3] || '', atual[4] || '', atual[5] || '', 'Pendente']);
+      await apagarLinhaDaAba(idResolvidos, l.linha);
+    }
+    await carregarRecados();
+    await carregarResolvidos();
+  } catch (e) {
+    console.error('Erro ao reabrir recado:', e);
+    alert(mensagemErroGravacao(e, CONFIG.RECADOS_ABA, 'planilha de controle (Paroquia_Controle)') + MSG_REPETIR);
+  } finally {
+    emMovimento.delete(chave);
+  }
+}
+
+// Exclui DEFINITIVAMENTE um recado da aba Recados_Resolvidos (apaga a linha inteira, conferindo antes).
+async function excluirResolvido(linhaNumero) {
+  const l = linhasResolvidos.find(x => x.linha === linhaNumero);
+  if (!l) return;
+  const resumo = [l.data + ' ' + l.hora, l.nome, rotuloContato(l.whatsapp), l.assunto].filter(Boolean).join(' · ');
+  if (!confirm('Excluir DEFINITIVAMENTE este recado da planilha?\n\n' + resumo + '\n\nNão dá para desfazer.')) return;
+  try {
+    const atual = (await buscarValoresSheet(CONFIG.RESOLVIDOS_ABA + '!A' + linhaNumero + ':H' + linhaNumero))[0] || [];
+    if (!mesmaLinha(atual, l)) {
+      alert('A planilha mudou desde que esta tela foi carregada. Nada foi excluído. Vou atualizar a lista; confira e tente de novo.');
+      await carregarResolvidos();
+      return;
+    }
+    await apagarLinhaDaAba(await garantirAbaResolvidos(), linhaNumero);
+    await carregarResolvidos();
+  } catch (e) {
+    console.error('Erro ao excluir recado resolvido:', e);
+    alert(mensagemErroGravacao(e, CONFIG.RESOLVIDOS_ABA, 'planilha de controle (Paroquia_Controle)'));
   }
 }
 
@@ -1116,6 +1264,10 @@ function renderizarRecados() {
     return bateTexto && bateStatus;
   }).sort((a, b) => (valorDataHoraRecado(b) - valorDataHoraRecado(a)) || (b.linha - a.linha)); // mais recentes no topo (só na tela; a planilha não muda)
 
+  const antigos = linhasRecados.filter(l => norm(l.status).includes('resolvid')).length;
+  el('btnMoverAntigos').hidden = antigos === 0;
+  el('btnMoverAntigos').textContent = '📦 Mover ' + antigos + ' resolvido(s) antigo(s) para a nova aba';
+
   const corpo = el('tabelaRecadosCorpo');
   corpo.innerHTML = '';
 
@@ -1143,6 +1295,41 @@ function renderizarRecados() {
           ${wa ? `<a href="${escapeAttr(wa)}" target="_blank" rel="noopener" class="btn-acao${jaResolvido ? '' : ' btn-whatsapp-auto'}" data-linha="${l.linha}">${rotuloBotaoContato(l.whatsapp)}</a>` : ''}
           ${jaResolvido ? '' : `<button class="btn-acao btn-resolver" data-linha="${l.linha}">✅ Marcar Resolvido</button>`}
           ${jaResolvido ? `<button class="btn-acao btn-excluir btn-excluir-recado" data-linha="${l.linha}" title="Apagar este recado da planilha">🗑️ Excluir</button>` : ''}
+        </div>
+      </td>
+    `;
+    corpo.appendChild(tr);
+  });
+}
+
+function renderizarResolvidos() {
+  const termo = el('buscaResolvidos').value.trim().toLowerCase();
+  const filtradas = linhasResolvidos
+    .filter(l => !termo || (l.nome + ' ' + l.whatsapp + ' ' + l.assunto).toLowerCase().includes(termo))
+    .sort((a, b) => b.linha - a.linha); // resolvidos há menos tempo no topo (a planilha guarda na ordem em que foram resolvidos)
+
+  const corpo = el('tabelaResolvidosCorpo');
+  corpo.innerHTML = '';
+  if (filtradas.length === 0) {
+    corpo.innerHTML = '<tr><td colspan="8">Nenhum recado resolvido encontrado.</td></tr>';
+    return;
+  }
+  filtradas.forEach(l => {
+    const wa = linkWhatsApp(l.whatsapp);
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td data-label="Data">${escapeHtml(l.data)}</td>
+      <td data-label="Hora">${escapeHtml(l.hora)}</td>
+      <td data-label="Nome">${escapeHtml(l.nome)}</td>
+      <td data-label="WhatsApp">${escapeHtml(rotuloContato(l.whatsapp))}</td>
+      <td data-label="Assunto">${escapeHtml(l.assunto)}</td>
+      <td data-label="Status"><span class="status-pill resolvido">${escapeHtml(l.status || 'Resolvido')}</span></td>
+      <td data-label="Resolvido em" title="${escapeAttr(l.resolvidoEm)}">${escapeHtml(String(l.resolvidoEm || '—').split(' — ')[0])}</td>
+      <td data-label="Ação" class="no-print acoes-recado acoes-agente">
+        <div class="acoes-linha">
+          ${wa ? `<a href="${escapeAttr(wa)}" target="_blank" rel="noopener" class="btn-acao">${rotuloBotaoContato(l.whatsapp)}</a>` : ''}
+          <button class="btn-acao btn-editar btn-reabrir-recado" data-linha="${l.linha}" title="Voltar este recado para a lista de pendentes">↩ Reabrir</button>
+          <button class="btn-acao btn-excluir btn-excluir-resolvido" data-linha="${l.linha}" title="Apagar este recado da planilha">🗑️ Excluir</button>
         </div>
       </td>
     `;
@@ -2089,6 +2276,7 @@ function escapeAttr(s) {
 const ABAS = {
   documentos: ['abaDocumentos', 'btnAbaDocumentos'],
   recados: ['abaRecados', 'btnAbaRecados'],
+  resolvidos: ['abaResolvidos', 'btnAbaResolvidos'],
   reservas: ['abaReservas', 'btnAbaReservas'],
   extras: ['abaExtras', 'btnAbaExtras'],
   catequese: ['abaCatequese', 'btnAbaCatequese'],
@@ -2110,6 +2298,7 @@ function sair() {
   accessToken = null;
   linhasDocs = [];
   linhasRecados = [];
+  linhasResolvidos = [];
   linhasReservas = [];
   linhasExtras = [];
   linhasCatequese = [];
@@ -2132,6 +2321,17 @@ window.addEventListener('DOMContentLoaded', () => {
   el('filtroStatus').addEventListener('change', renderizarRecados);
   el('btnAtualizarRecados').addEventListener('click', carregarRecados);
   el('btnImprimirRecados').addEventListener('click', () => window.print());
+
+  el('buscaResolvidos').addEventListener('input', renderizarResolvidos);
+  el('btnAtualizarResolvidos').addEventListener('click', carregarResolvidos);
+  el('btnImprimirResolvidos').addEventListener('click', () => window.print());
+  el('btnMoverAntigos').addEventListener('click', moverResolvidosAntigos);
+  el('tabelaResolvidosCorpo').addEventListener('click', (e) => {
+    const btnReabrir = e.target.closest('.btn-reabrir-recado');
+    if (btnReabrir) { reabrirRecado(Number(btnReabrir.dataset.linha)); return; }
+    const btnExcluir = e.target.closest('.btn-excluir-resolvido');
+    if (btnExcluir) excluirResolvido(Number(btnExcluir.dataset.linha));
+  });
 
   // Delegação de evento: os botões "Marcar Resolvido" são recriados a cada renderização
   el('tabelaRecadosCorpo').addEventListener('click', (e) => {
@@ -2300,6 +2500,7 @@ window.addEventListener('DOMContentLoaded', () => {
 
   el('btnAbaDocumentos').addEventListener('click', () => trocarAba('documentos'));
   el('btnAbaRecados').addEventListener('click', () => trocarAba('recados'));
+  el('btnAbaResolvidos').addEventListener('click', () => trocarAba('resolvidos'));
   el('btnAbaReservas').addEventListener('click', () => trocarAba('reservas'));
   el('btnAbaExtras').addEventListener('click', () => trocarAba('extras'));
   el('btnAbaCatequese').addEventListener('click', () => trocarAba('catequese'));

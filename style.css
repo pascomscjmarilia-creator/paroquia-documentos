@@ -791,3 +791,9 @@ td.acoes-agente .acoes-linha > .btn-acao { margin: 0; flex: 0 0 auto; }
   td.acoes-agente { white-space: normal; width: auto; }
   td.acoes-agente .acoes-linha { flex-wrap: wrap; justify-content: flex-end; width: 100%; }
 }
+
+/* Recados resolvidos: 3 botões por linha; em telas médias os botões quebram em vez de ficar cortados */
+@media (max-width: 1000px) {
+  #abaResolvidos td.acoes-agente { white-space: normal; width: 190px; }
+  #abaResolvidos td.acoes-agente .acoes-linha { flex-wrap: wrap; }
+}

@@ -10,7 +10,7 @@
 <meta property="og:image" content="https://pascomscjmarilia-creator.github.io/paroquia-documentos/og-image.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<link rel="stylesheet" href="style.css?v=20261121a">
+<link rel="stylesheet" href="style.css?v=20261209a">
 <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
@@ -37,6 +37,7 @@
       <div class="abas no-print">
         <button class="aba-btn ativa" id="btnAbaDocumentos" data-aba="documentos">📁 Documentos</button>
         <button class="aba-btn" id="btnAbaRecados" data-aba="recados">📞 Recados / Retorno</button>
+        <button class="aba-btn" id="btnAbaResolvidos" data-aba="resolvidos">✅ Recados resolvidos</button>
         <button class="aba-btn" id="btnAbaReservas" data-aba="reservas">🗓️ Reservas / Salas</button>
         <button class="aba-btn" id="btnAbaExtras" data-aba="extras">📌 Informações Extras</button>
         <button class="aba-btn" id="btnAbaCatequese" data-aba="catequese">📖 Catequese</button>
@@ -124,6 +125,7 @@
           </select>
           <button id="btnAtualizarRecados" title="Recarregar dados da planilha">🔄 Atualizar</button>
           <button id="btnImprimirRecados" title="Imprimir lista filtrada">🖨️ Imprimir lista</button>
+          <button id="btnMoverAntigos" title="Passa para a aba Recados resolvidos os recados que já estavam como Resolvido aqui" hidden>📦 Mover resolvidos antigos para a nova aba</button>
         </div>
 
         <p id="statusMsgRecados" class="status"></p>
@@ -141,6 +143,32 @@
             </tr>
           </thead>
           <tbody id="tabelaRecadosCorpo"></tbody>
+        </table>
+      </div>
+      <!-- ABA: RECADOS RESOLVIDOS (quando um recado é marcado como Resolvido, sai de Recados e vem para cá) -->
+      <div id="abaResolvidos" class="conteudo-aba" hidden>
+        <div class="filtros">
+          <input type="text" id="buscaResolvidos" placeholder="Buscar por nome, WhatsApp ou assunto...">
+          <button id="btnAtualizarResolvidos" title="Recarregar dados da planilha">🔄 Atualizar</button>
+          <button id="btnImprimirResolvidos" title="Imprimir lista filtrada">🖨️ Imprimir lista</button>
+        </div>
+
+        <p id="statusMsgResolvidos" class="status"></p>
+
+        <table id="tabelaResolvidos">
+          <thead>
+            <tr>
+              <th>Data</th>
+              <th>Hora</th>
+              <th>Nome</th>
+              <th>WhatsApp</th>
+              <th>Assunto</th>
+              <th>Status</th>
+              <th>Resolvido em</th>
+              <th class="no-print">Ação</th>
+            </tr>
+          </thead>
+          <tbody id="tabelaResolvidosCorpo"></tbody>
         </table>
       </div>
       <!-- ABA: RESERVAS -->
@@ -643,6 +671,6 @@
     </div>
   </div>
 
-  <script src="app.js?v=20261121a"></script>
+  <script src="app.js?v=20261209a"></script>
 </body>
 </html>
