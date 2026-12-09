@@ -191,9 +191,11 @@ async function carregarDocumentos() {
   }
 }
 
+let erroRecados = '';
 async function carregarRecados() {
   const statusMsg = el('statusMsgRecados');
   statusMsg.textContent = 'Carregando recados...';
+  erroRecados = '';
 
   try {
     const valores = await buscarValoresSheet(CONFIG.RECADOS_RANGE);
@@ -212,19 +214,17 @@ async function carregarRecados() {
       }))
       .filter(l => l.nome || l.whatsapp || l.assunto);
 
-    statusMsg.textContent = linhasRecados.length + ' recado(s) encontrado(s).';
     renderizarRecados();
   } catch (e) {
-    statusMsg.textContent = e.message === 'SEM_PERMISSAO'
+    erroRecados = e.message === 'SEM_PERMISSAO'
       ? 'Sua conta Google não tem permissão de acesso a esta planilha. Peça para compartilhá-la com você.'
       : 'Erro ao carregar recados.';
+    statusMsg.textContent = erroRecados;
   }
 }
 
 // Recados resolvidos: aba Recados_Resolvidos (A Timestamp · B Data · C Hora · D Nome · E WhatsApp · F Assunto · G Status · H Resolvido em)
 async function carregarResolvidos() {
-  const statusMsg = el('statusMsgResolvidos');
-  statusMsg.textContent = 'Carregando recados resolvidos...';
   try {
     let valores = [];
     try {
@@ -245,12 +245,12 @@ async function carregarResolvidos() {
         resolvidoEm: row[7] || '',
       }))
       .filter(l => l.nome || l.whatsapp || l.assunto);
-    statusMsg.textContent = linhasResolvidos.length + ' recado(s) resolvido(s).';
-    renderizarResolvidos();
+    renderizarRecados();
   } catch (e) {
-    statusMsg.textContent = e.message === 'SEM_PERMISSAO'
+    erroRecados = e.message === 'SEM_PERMISSAO'
       ? 'Sua conta Google não tem permissão de acesso a esta planilha. Peça para compartilhá-la com você.'
-      : 'Erro ao carregar recados resolvidos.';
+      : 'Erro ao carregar os recados resolvidos.';
+    el('statusMsgRecados').textContent = erroRecados;
   }
 }
 
@@ -1083,7 +1083,7 @@ async function resolverRecado(l, avisar) {
 async function marcarComoResolvido(linhaNumero) {
   const l = linhasRecados.find(x => x.linha === linhaNumero);
   if (!l) return;
-  const confirmado = confirm('Confirma que já entrou em contato e quer marcar este recado como Resolvido?\n\nEle sai desta lista e passa para a aba "✅ Recados resolvidos".');
+  const confirmado = confirm('Confirma que já entrou em contato e quer marcar este recado como Resolvido?\n\nEle continua aparecendo aqui, com o status Resolvido (filtro "Resolvido"), e fica guardado na aba Recados_Resolvidos da planilha.');
   if (!confirmado) return;
   await resolverRecado(l, true);
 }
@@ -1098,7 +1098,7 @@ async function marcarResolvidoAutomatico(linhaNumero) {
 async function moverResolvidosAntigos() {
   const antigos = linhasRecados.filter(l => norm(l.status).includes('resolvid')).sort((a, b) => b.linha - a.linha);
   if (!antigos.length) return;
-  if (!confirm('Mover ' + antigos.length + ' recado(s) que já estão como Resolvido para a aba "✅ Recados resolvidos"?')) return;
+  if (!confirm('Mover ' + antigos.length + ' recado(s) que já estão como Resolvido para a aba Recados_Resolvidos da planilha?')) return;
   const botao = el('btnMoverAntigos');
   botao.disabled = true;
   try {
@@ -1254,19 +1254,28 @@ function renderizarTabela() {
   });
 }
 
+// Mostra juntos os recados pendentes (aba Recados) e os resolvidos (aba Recados_Resolvidos); o filtro "Resolvido" mostra só os resolvidos.
 function renderizarRecados() {
   const termo = el('buscaRecados').value.trim().toLowerCase();
   const statusFiltro = el('filtroStatus').value;
 
-  const filtradas = linhasRecados.filter(l => {
+  const todos = [
+    ...linhasRecados.map(l => Object.assign({ resolvidoEm: '' }, l, { origem: 'recados' })),
+    ...linhasResolvidos.map(l => Object.assign({}, l, { origem: 'resolvidos', status: l.status || 'Resolvido' })),
+  ];
+  const filtradas = todos.filter(l => {
     const bateTexto = !termo || (l.nome + ' ' + l.whatsapp + ' ' + l.assunto).toLowerCase().includes(termo);
     const bateStatus = !statusFiltro || l.status.trim().toLowerCase() === statusFiltro.toLowerCase();
     return bateTexto && bateStatus;
   }).sort((a, b) => (valorDataHoraRecado(b) - valorDataHoraRecado(a)) || (b.linha - a.linha)); // mais recentes no topo (só na tela; a planilha não muda)
 
+  const nPend = linhasRecados.filter(l => !norm(l.status).includes('resolvid')).length;
+  const nResolv = linhasRecados.length - nPend + linhasResolvidos.length;
+  el('statusMsgRecados').textContent = erroRecados || (nPend + ' pendente(s) e ' + nResolv + ' resolvido(s).');
+
   const antigos = linhasRecados.filter(l => norm(l.status).includes('resolvid')).length;
   el('btnMoverAntigos').hidden = antigos === 0;
-  el('btnMoverAntigos').textContent = '📦 Mover ' + antigos + ' resolvido(s) antigo(s) para a nova aba';
+  el('btnMoverAntigos').textContent = '📦 Mover ' + antigos + ' resolvido(s) antigo(s) para a aba de resolvidos';
 
   const corpo = el('tabelaRecadosCorpo');
   corpo.innerHTML = '';
@@ -1277,59 +1286,29 @@ function renderizarRecados() {
   }
 
   filtradas.forEach(l => {
-    const statusNorm = norm(l.status);
-    const jaResolvido = statusNorm.includes('resolvid');
+    const jaResolvido = norm(l.status).includes('resolvid');
     const statusClasse = jaResolvido ? 'resolvido' : 'pendente';
     const wa = linkWhatsApp(l.whatsapp);
-
-    const tr = document.createElement('tr');
-    tr.innerHTML = `
-      <td data-label="Data">${escapeHtml(l.data)}</td>
-      <td data-label="Hora">${escapeHtml(l.hora)}</td>
-      <td data-label="Nome">${escapeHtml(l.nome)}</td>
-      <td data-label="WhatsApp">${escapeHtml(rotuloContato(l.whatsapp))}</td>
-      <td data-label="Assunto">${escapeHtml(l.assunto)}</td>
-      <td data-label="Status"><span class="status-pill ${statusClasse}">${escapeHtml(l.status || 'Pendente')}</span></td>
-      <td data-label="Ação" class="no-print acoes-recado acoes-agente">
-        <div class="acoes-linha">
-          ${wa ? `<a href="${escapeAttr(wa)}" target="_blank" rel="noopener" class="btn-acao${jaResolvido ? '' : ' btn-whatsapp-auto'}" data-linha="${l.linha}">${rotuloBotaoContato(l.whatsapp)}</a>` : ''}
-          ${jaResolvido ? '' : `<button class="btn-acao btn-resolver" data-linha="${l.linha}">✅ Marcar Resolvido</button>`}
-          ${jaResolvido ? `<button class="btn-acao btn-excluir btn-excluir-recado" data-linha="${l.linha}" title="Apagar este recado da planilha">🗑️ Excluir</button>` : ''}
-        </div>
-      </td>
-    `;
-    corpo.appendChild(tr);
-  });
-}
-
-function renderizarResolvidos() {
-  const termo = el('buscaResolvidos').value.trim().toLowerCase();
-  const filtradas = linhasResolvidos
-    .filter(l => !termo || (l.nome + ' ' + l.whatsapp + ' ' + l.assunto).toLowerCase().includes(termo))
-    .sort((a, b) => b.linha - a.linha); // resolvidos há menos tempo no topo (a planilha guarda na ordem em que foram resolvidos)
-
-  const corpo = el('tabelaResolvidosCorpo');
-  corpo.innerHTML = '';
-  if (filtradas.length === 0) {
-    corpo.innerHTML = '<tr><td colspan="8">Nenhum recado resolvido encontrado.</td></tr>';
-    return;
-  }
-  filtradas.forEach(l => {
-    const wa = linkWhatsApp(l.whatsapp);
-    const tr = document.createElement('tr');
-    tr.innerHTML = `
-      <td data-label="Data">${escapeHtml(l.data)}</td>
-      <td data-label="Hora">${escapeHtml(l.hora)}</td>
-      <td data-label="Nome">${escapeHtml(l.nome)}</td>
-      <td data-label="WhatsApp">${escapeHtml(rotuloContato(l.whatsapp))}</td>
-      <td data-label="Assunto">${escapeHtml(l.assunto)}</td>
-      <td data-label="Status"><span class="status-pill resolvido">${escapeHtml(l.status || 'Resolvido')}</span></td>
-      <td data-label="Resolvido em" title="${escapeAttr(l.resolvidoEm)}">${escapeHtml(String(l.resolvidoEm || '—').split(' — ')[0])}</td>
-      <td data-label="Ação" class="no-print acoes-recado acoes-agente">
-        <div class="acoes-linha">
-          ${wa ? `<a href="${escapeAttr(wa)}" target="_blank" rel="noopener" class="btn-acao">${rotuloBotaoContato(l.whatsapp)}</a>` : ''}
+    const movido = l.origem === 'resolvidos'; // já está na aba Recados_Resolvidos
+    const acoes = movido
+      ? `${wa ? `<a href="${escapeAttr(wa)}" target="_blank" rel="noopener" class="btn-acao">${rotuloBotaoContato(l.whatsapp)}</a>` : ''}
           <button class="btn-acao btn-editar btn-reabrir-recado" data-linha="${l.linha}" title="Voltar este recado para a lista de pendentes">↩ Reabrir</button>
-          <button class="btn-acao btn-excluir btn-excluir-resolvido" data-linha="${l.linha}" title="Apagar este recado da planilha">🗑️ Excluir</button>
+          <button class="btn-acao btn-excluir btn-excluir-resolvido" data-linha="${l.linha}" title="Apagar este recado da planilha">🗑️ Excluir</button>`
+      : `${wa ? `<a href="${escapeAttr(wa)}" target="_blank" rel="noopener" class="btn-acao${jaResolvido ? '' : ' btn-whatsapp-auto'}" data-linha="${l.linha}">${rotuloBotaoContato(l.whatsapp)}</a>` : ''}
+          ${jaResolvido ? '' : `<button class="btn-acao btn-resolver" data-linha="${l.linha}">✅ Marcar Resolvido</button>`}
+          ${jaResolvido ? `<button class="btn-acao btn-excluir btn-excluir-recado" data-linha="${l.linha}" title="Apagar este recado da planilha">🗑️ Excluir</button>` : ''}`;
+
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td data-label="Data">${escapeHtml(l.data)}</td>
+      <td data-label="Hora">${escapeHtml(l.hora)}</td>
+      <td data-label="Nome">${escapeHtml(l.nome)}</td>
+      <td data-label="WhatsApp">${escapeHtml(rotuloContato(l.whatsapp))}</td>
+      <td data-label="Assunto">${escapeHtml(l.assunto)}</td>
+      <td data-label="Status"><span class="status-pill ${statusClasse}"${l.resolvidoEm ? ` title="Resolvido em ${escapeAttr(l.resolvidoEm)}"` : ''}>${escapeHtml(l.status || 'Pendente')}</span></td>
+      <td data-label="Ação" class="no-print acoes-recado acoes-agente">
+        <div class="acoes-linha">
+          ${acoes}
         </div>
       </td>
     `;
@@ -2276,7 +2255,6 @@ function escapeAttr(s) {
 const ABAS = {
   documentos: ['abaDocumentos', 'btnAbaDocumentos'],
   recados: ['abaRecados', 'btnAbaRecados'],
-  resolvidos: ['abaResolvidos', 'btnAbaResolvidos'],
   reservas: ['abaReservas', 'btnAbaReservas'],
   extras: ['abaExtras', 'btnAbaExtras'],
   catequese: ['abaCatequese', 'btnAbaCatequese'],
@@ -2322,16 +2300,7 @@ window.addEventListener('DOMContentLoaded', () => {
   el('btnAtualizarRecados').addEventListener('click', carregarRecados);
   el('btnImprimirRecados').addEventListener('click', () => window.print());
 
-  el('buscaResolvidos').addEventListener('input', renderizarResolvidos);
-  el('btnAtualizarResolvidos').addEventListener('click', carregarResolvidos);
-  el('btnImprimirResolvidos').addEventListener('click', () => window.print());
   el('btnMoverAntigos').addEventListener('click', moverResolvidosAntigos);
-  el('tabelaResolvidosCorpo').addEventListener('click', (e) => {
-    const btnReabrir = e.target.closest('.btn-reabrir-recado');
-    if (btnReabrir) { reabrirRecado(Number(btnReabrir.dataset.linha)); return; }
-    const btnExcluir = e.target.closest('.btn-excluir-resolvido');
-    if (btnExcluir) excluirResolvido(Number(btnExcluir.dataset.linha));
-  });
 
   // Delegação de evento: os botões "Marcar Resolvido" são recriados a cada renderização
   el('tabelaRecadosCorpo').addEventListener('click', (e) => {
@@ -2340,6 +2309,12 @@ window.addEventListener('DOMContentLoaded', () => {
 
     const btnExcluirRecado = e.target.closest('.btn-excluir-recado');
     if (btnExcluirRecado) { excluirRecado(Number(btnExcluirRecado.dataset.linha)); return; }
+
+    const btnReabrir = e.target.closest('.btn-reabrir-recado');
+    if (btnReabrir) { reabrirRecado(Number(btnReabrir.dataset.linha)); return; }
+
+    const btnExcluirResolvido = e.target.closest('.btn-excluir-resolvido');
+    if (btnExcluirResolvido) { excluirResolvido(Number(btnExcluirResolvido.dataset.linha)); return; }
 
     const btnWhats = e.target.closest('.btn-whatsapp-auto');
     if (btnWhats) marcarResolvidoAutomatico(Number(btnWhats.dataset.linha));
@@ -2500,7 +2475,6 @@ window.addEventListener('DOMContentLoaded', () => {
 
   el('btnAbaDocumentos').addEventListener('click', () => trocarAba('documentos'));
   el('btnAbaRecados').addEventListener('click', () => trocarAba('recados'));
-  el('btnAbaResolvidos').addEventListener('click', () => trocarAba('resolvidos'));
   el('btnAbaReservas').addEventListener('click', () => trocarAba('reservas'));
   el('btnAbaExtras').addEventListener('click', () => trocarAba('extras'));
   el('btnAbaCatequese').addEventListener('click', () => trocarAba('catequese'));
